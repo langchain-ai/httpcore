@@ -279,6 +279,9 @@ class AsyncConnectionPool(AsyncRequestInterface):
         """
         closing_connections = []
         idling_count = 0
+        assigned_connections = {
+            pool_request.connection for pool_request in self._requests
+        }
 
         # First we handle cleaning up any connections that are closed,
         # have expired, or surplus idle connections.
@@ -295,6 +298,9 @@ class AsyncConnectionPool(AsyncRequestInterface):
                     idling_count += 1
                     continue
                 # log: "closing idle connection"
+                self._connections.remove(connection)
+                closing_connections.append(connection)
+            elif connection not in assigned_connections:
                 self._connections.remove(connection)
                 closing_connections.append(connection)
 
@@ -415,12 +421,13 @@ class PoolByteStream:
     async def aclose(self) -> None:
         if not self._closed:
             self._closed = True
-            with AsyncShieldCancellation():
-                if hasattr(self._stream, "aclose"):
-                    await self._stream.aclose()
+            try:
+                with AsyncShieldCancellation():
+                    if hasattr(self._stream, "aclose"):
+                        await self._stream.aclose()
+            finally:
+                with self._pool._optional_thread_lock:
+                    self._pool._requests.remove(self._pool_request)
+                    closing = self._pool._assign_requests_to_connections()
 
-            with self._pool._optional_thread_lock:
-                self._pool._requests.remove(self._pool_request)
-                closing = self._pool._assign_requests_to_connections()
-
-            await self._pool._close_connections(closing)
+                await self._pool._close_connections(closing)
