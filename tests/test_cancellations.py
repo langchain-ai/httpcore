@@ -164,7 +164,7 @@ async def test_connection_pool_timeout_during_response():
 
 @pytest.mark.parametrize("anyio_backend", ["asyncio"])
 @pytest.mark.anyio
-async def test_connection_pool_cancellation_while_closing_idle_connection():
+async def test_connection_pool_cancellation_while_closing_idle_connection() -> None:
     closing = anyio.Event()
     network_backend = SlowCloseBackend(
         [
@@ -191,7 +191,7 @@ async def test_connection_pool_cancellation_while_closing_idle_connection():
 
 @pytest.mark.parametrize("anyio_backend", ["asyncio"])
 @pytest.mark.anyio
-async def test_connection_pool_cancellation_after_queued_request_gets_connection():
+async def test_connection_pool_cancellation_after_queued_request_assigned() -> None:
     network_backend = httpcore.AsyncMockBackend(
         [
             b"HTTP/1.1 200 OK\r\n",
@@ -218,6 +218,40 @@ async def test_connection_pool_cancellation_after_queued_request_gets_connection
         with pytest.raises(asyncio.CancelledError):
             await queued
         assert not pool.connections
+
+
+@pytest.mark.parametrize("anyio_backend", ["asyncio"])
+@pytest.mark.anyio
+async def test_connection_pool_cancellation_keeps_shared_connection() -> None:
+    network_backend = httpcore.AsyncMockBackend(
+        [
+            b"HTTP/1.1 200 OK\r\n",
+            b"Content-Type: plain/text\r\n",
+            b"Content-Length: 13\r\n",
+            b"\r\n",
+            b"Hello, world!",
+        ]
+    )
+    async with httpcore.AsyncConnectionPool(
+        network_backend=network_backend, max_connections=1, http2=True
+    ) as pool:
+        async with pool.stream("GET", "https://example.com/") as response:
+            cancelled = asyncio.create_task(pool.request("GET", "https://example.org/"))
+            served = asyncio.create_task(pool.request("GET", "https://example.org/"))
+            await asyncio.sleep(0)
+            assert repr(pool) == (
+                "<AsyncConnectionPool [Requests: 1 active, 2 queued"
+                " | Connections: 1 active, 0 idle]>"
+            )
+            await response.aread()
+        cancelled.cancel()
+
+        with pytest.raises(asyncio.CancelledError):
+            await cancelled
+        assert (await served).status == 200
+        assert [connection.info() for connection in pool.connections] == [
+            "'https://example.org:443', HTTP/1.1, IDLE, Request Count: 1"
+        ]
 
 
 @pytest.mark.anyio
