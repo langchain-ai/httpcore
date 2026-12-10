@@ -279,6 +279,9 @@ class AsyncConnectionPool(AsyncRequestInterface):
         """
         closing_connections = []
         idling_count = 0
+        assigned_connections = {
+            pool_request.connection for pool_request in self._requests
+        }
 
         # First we handle cleaning up any connections that are closed,
         # have expired, or surplus idle connections.
@@ -295,6 +298,9 @@ class AsyncConnectionPool(AsyncRequestInterface):
                     idling_count += 1
                     continue
                 # log: "closing idle connection"
+                self._connections.remove(connection)
+                closing_connections.append(connection)
+            elif connection not in assigned_connections:
                 self._connections.remove(connection)
                 closing_connections.append(connection)
 
